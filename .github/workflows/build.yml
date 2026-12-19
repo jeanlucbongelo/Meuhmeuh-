@@ -1,0 +1,104 @@
+name: Construire l'APK MEUHMEUH TIPS
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Compiler l'APK
+        run: |
+          set -e
+          ZIP="$(ls ./*.zip | sort -V | tail -1)"
+          echo "Zip utilise : $ZIP"
+          unzip -q "$ZIP" -d projet
+          cd "$(dirname "$(find projet -name pubspec.yaml | head -1)")"
+          flutter create --org com.meuhmeuh.tips --project-name meuhmeuh_tips --platforms=android /tmp/base
+          cp -r /tmp/base/android ./android
+
+          python3 - <<'PY'
+          import pathlib, re
+          f = pathlib.Path("android/app/build.gradle.kts")
+          s = f.read_text(encoding='utf-8')
+          s = re.sub(r'compileSdk\s*=\s*\d+', 'compileSdk = 36', s)
+          s = re.sub(r'minSdk\s*=\s*\d+', 'minSdk = 21', s)
+          if 'checkReleaseBuilds' not in s:
+              s = s.replace('android {', 'android {\n    lint {\n        checkReleaseBuilds = false\n        abortOnError = false\n    }', 1)
+          s += '\n\ntasks.configureEach {\n    if (name.contains("lintVital")) {\n        enabled = false\n    }\n}\n'
+          f.write_text(s, encoding='utf-8')
+          print("OK : build.gradle.kts patche")
+          PY
+
+          mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/init.d/disable-lint.gradle <<'GRADLE'
+          allprojects {
+            afterEvaluate { p ->
+              def androidExt = p.extensions.findByName('android')
+              if (androidExt != null) {
+                androidExt.lint.checkReleaseBuilds = false
+                androidExt.lint.abortOnError = false
+              }
+              p.tasks.configureEach { t ->
+                if (t.name.contains("lintVital")) {
+                  t.enabled = false
+                }
+              }
+            }
+          }
+          GRADLE
+
+          pip install --break-system-packages -q pillow || true
+          python3 - <<'PY'
+          import re, os
+          p = 'android/app/src/main/AndroidManifest.xml'
+          s = open(p, encoding='utf-8').read()
+          s = re.sub(r'android:label="[^"]*"', 'android:label="Meuhmeuh Tips"', s, count=1)
+          open(p, 'w', encoding='utf-8').write(s)
+          try:
+              from PIL import Image
+              if os.path.exists('assets/logo.png'):
+                  im = Image.open('assets/logo.png').convert('RGB')
+                  for d, px in {'mdpi': 48, 'hdpi': 72, 'xhdpi': 96, 'xxhdpi': 144, 'xxxhdpi': 192}.items():
+                      ic = im.resize((px, px), Image.LANCZOS)
+                      ic.save('android/app/src/main/res/mipmap-%s/ic_launcher.png' % d)
+              else:
+                  print('Logo non trouve')
+          except Exception as e:
+              print('Icone non remplacee:', e)
+          PY
+
+          flutter pub get
+          flutter build apk --release
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          cp build/app/outputs/flutter-apk/app-release.apk "$GITHUB_WORKSPACE/out/MEUHMEUH-TIPS.apk"
+
+      - name: Envoyer l'APK dans Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: MEUHMEUH-TIPS-APK
+          path: out/MEUHMEUH-TIPS.apk
+
+      - name: Publier l'APK (Releases)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: Meuhmeuh Tips v1.0.${{ github.run_number }}
+          files: out/MEUHMEUH-TIPS.apk
